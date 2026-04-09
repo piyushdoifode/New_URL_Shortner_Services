@@ -1,0 +1,43 @@
+%% ER Diagram - URL Shortener Service Data Model
+%% Entities: ShortURL, AccessLog, ReferrerSummary, AuditLog
+%% Requirements: FR-01, FR-03, FR-04, FR-05, FR-06, FR-09, FR-12, FR-13, NFR-06, NFR-08
+
+erDiagram
+
+    ShortURL {
+        string   short_code       PK  "URL-safe 6-32 chars UNIQUE"
+        string   original_url         "max 2048 chars"
+        string   status               "active or expired or deleted"
+        string   created_at           "UTC datetime"
+        string   expires_at           "UTC datetime nullable"
+        int      click_count          "default 0"
+        string   last_accessed        "UTC datetime nullable"
+    }
+
+    AccessLog {
+        string   log_id           PK  "Unique log entry identifier"
+        string   short_code       FK  "References ShortURL.short_code"
+        string   accessed_at          "UTC datetime of redirect event"
+        string   referrer             "HTTP Referer header value nullable"
+        string   outcome              "success or expired or not_found"
+    }
+
+    ReferrerSummary {
+        string   summary_id       PK  "Unique identifier"
+        string   short_code       FK  "References ShortURL.short_code"
+        string   referrer             "Referrer URL nullable"
+        int      count                "Aggregate click count for this referrer"
+    }
+
+    AuditLog {
+        string   audit_id         PK  "Unique audit entry identifier"
+        string   event_type           "url_created or redirect or deleted or rejected"
+        string   short_code           "nullable"
+        string   client_identifier    "API key or IP address"
+        string   event_timestamp      "UTC datetime"
+        string   outcome              "success or failure reason"
+    }
+
+    ShortURL      ||--o{ AccessLog       : "recorded in"
+    ShortURL      ||--o{ ReferrerSummary : "aggregated in"
+    ShortURL      ||--o{ AuditLog        : "referenced by"

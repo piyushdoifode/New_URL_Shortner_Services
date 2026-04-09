@@ -1,0 +1,617 @@
+architecture:
+  overview: >
+    The URL Shortener Service is a containerised, stateless API application built
+    with Python 3.12, FastAPI, SQLAlchemy 2.x, and PostgreSQL. It follows the
+    iangolo/full-stack-fastapi-template project layout and is divided into four
+    vertical layers: API (routers + schemas), Service (business logic), Validation
+    (URL syntax + safety), and Persistence (SQLAlchemy models + repositories).
+    Cross-cutting concerns — rate limiting, audit logging, error handling, and
+    security — are implemented as FastAPI middleware and dependency-injection
+    providers so every layer remains focused on its primary responsibility.
+    All behaviour maps 1-to-1 to requirements in specs/url-shortener.yaml.
+
+  components:
+    - name: API Router — URL Creation
+      responsibility: >
+        Accepts POST /urls requests, delegates to URLShortenerService, returns
+        201 Created with short_code/short_url or a structured error response
+        (409, 422, 429).
+      related_requirements: [FR-01, FR-08, FR-09, FR-10, FR-11, NFR-03]
+
+    - name: API Router — Redirect
+      responsibility: >
+        Accepts GET /{code} requests, delegates to URLShortenerService, issues
+        301/302 Location redirect for active codes, 410 Gone for expired codes,
+        and 404 for unknown codes.
+      related_requirements: [FR-02, FR-03, FR-04, FR-05, FR-07, FR-11]
+
+    - name: API Router — Analytics
+      responsibility: >
+        Accepts GET /urls/{code}/analytics, delegates to AnalyticsService, returns
+        200 with click_count, last_accessed, and referrers array.
+      related_requirements: [FR-12, FR-11]
+
+    - name: API Router — Delete
+      responsibility: >
+        Accepts DELETE /urls/{code}, delegates to URLShortenerService, returns
+        204 No Content on success or 404 if the code does not exist.
+      related_requirements: [FR-13, FR-11]
+
+    - name: Pydantic Schemas
+      responsibility: >
+        Define request and response shapes for all endpoints. Enforce field-level
+        constraints (URL max length, expires_at ISO 8601 format, allow_duplicate
+        boolean). Provide structured ErrorResponse schema used on all non-2xx
+        responses.
+      related_requirements: [FR-06, FR-08, FR-11, NFR-04]
+
+    - name: URLShortenerService
+      responsibility: >
+        Orchestrates the full URL creation pipeline: calls URLValidator, calls
+        SafetyChecker, queries for duplicates, invokes ShortCodeGenerator, persists
+        the ShortURL record, writes audit log entry, and returns the result.
+        Also handles redirect lookup (expiry check, click increment, last_accessed
+        update, referrer capture) and deletion.
+      related_requirements: [FR-01, FR-02, FR-03, FR-04, FR-05, FR-06, FR-07,
+                              FR-09, FR-13, NFR-06, NFR-08]
+
+    - name: AnalyticsService
+      responsibility: >
+        Queries the database for click_count, last_accessed, and the aggregated
+        ReferrerSummary rows for a given short_code and returns a typed result.
+      related_requirements: [FR-03, FR-04, FR-05, FR-12]
+
+    - name: URLValidator
+      responsibility: >
+        Validates URL syntax per RFC 3986 (http/https scheme, max 2048 chars,
+        rejects loopback/link-local/private-range hosts to prevent SSRF). Raises
+        a typed ValidationError on failure.
+      related_requirements: [FR-08, NFR-04]
+
+    - name: SafetyChecker
+      responsibility: >
+        Evaluates a URL against a configurable threat-intelligence or safe-browsing
+        provider. Returns a SafetyResult (safe/unsafe). On unsafe result the caller
+        MUST reject the request with 422 and write an audit entry including the
+        SHA-256 hash of the URL.
+      related_requirements: [FR-10, NFR-05]
+
+    - name: ShortCodeGenerator
+      responsibility: >
+        Generates a cryptographically random, URL-safe alphanumeric string of
+        configurable length (default 8, minimum 6). Retries on collision with
+        existing codes in the database to guarantee uniqueness.
+      related_requirements: [FR-01, NFR-08]
+
+    - name: RateLimitMiddleware
+      responsibility: >
+        FastAPI middleware (or dependency) that enforces per-client rate limits
+        using a sliding-window counter stored in a fast in-process or external
+        store. Returns 429 Too Many Requests with Retry-After header when the
+        limit is exceeded. Limits: 100/min for POST /urls, 1000/min for GET /{code}.
+      related_requirements: [NFR-03]
+
+    - name: AuditLogger
+      responsibility: >
+        Writes structured log entries (JSON) for every url_created, redirect,
+        expiry_rejected, deleted, rate_limit_exceeded, unsafe_url_rejected, and
+        duplicate_rejected event. Each entry includes event_type, short_code,
+        client_identifier, event_timestamp (UTC), and outcome.
+      related_requirements: [NFR-05, NFR-06]
+
+    - name: SQLAlchemy Repository Layer
+      responsibility: >
+        Provides data-access functions for ShortURL, AccessLog, ReferrerSummary,
+        and AuditLog models. Isolates all database I/O from the service layer.
+        Uses parameterised queries exclusively to prevent SQL injection.
+      related_requirements: [FR-03, FR-04, FR-05, FR-09, FR-12, FR-13, NFR-04,
+                              NFR-08]
+
+    - name: Alembic Migrations
+      responsibility: >
+        Manages all PostgreSQL schema changes via versioned migration scripts.
+        Initial migration creates all four tables with correct indexes, constraints,
+        and the status enum type.
+      related_requirements: [FR-01, FR-06, NFR-08]
+
+    - name: Docker Compose Configuration
+      responsibility: >
+        Defines service containers for the FastAPI application and PostgreSQL
+        database. Exposes the API on a configurable port. Injects secrets and
+        configuration via environment variables only.
+      related_requirements: [NFR-04, NFR-07]
+
+  api_design:
+    - endpoint: /urls
+      method: POST
+      request:
+        content_type: application/json
+        body:
+          url: "string — required, http/https, max 2048 chars"
+          expires_at: "string — optional, ISO 8601 UTC datetime"
+          allow_duplicate: "boolean — optional, default false"
+      response:
+        "201":
+          short_code: string
+          short_url: string
+          original_url: string
+          expires_at: "string | null"
+          created_at: string
+        "409":
+          code: duplicate_url
+          message: string
+          existing_short_code: string
+        "422":
+          code: "invalid_url | unsafe_url | invalid_expiry"
+          message: string
+        "429":
+          code: rate_limit_exceeded
+          message: string
+          headers:
+            Retry-After: integer
+      related_requirements: [FR-01, FR-06, FR-08, FR-09, FR-10, FR-11, NFR-03]
+
+    - endpoint: /{code}
+      method: GET
+      request:
+        path_params:
+          code: "string — short code, 6-32 URL-safe chars"
+        headers:
+          Referer: "string — optional, captured for analytics"
+      response:
+        "301":
+          headers:
+            Location: "string — original URL"
+        "302":
+          headers:
+            Location: "string — original URL"
+        "404":
+          code: not_found
+          message: string
+        "410":
+          code: url_expired
+          message: string
+          expired_at: string
+      related_requirements: [FR-02, FR-03, FR-04, FR-05, FR-07, FR-11]
+
+    - endpoint: /urls/{code}/analytics
+      method: GET
+      request:
+        path_params:
+          code: "string — short code"
+      response:
+        "200":
+          short_code: string
+          original_url: string
+          click_count: integer
+          last_accessed: "string | null"
+          referrers:
+            - referrer: "string | null"
+              count: integer
+          created_at: string
+          expires_at: "string | null"
+        "404":
+          code: not_found
+          message: string
+      related_requirements: [FR-12, FR-11]
+
+    - endpoint: /urls/{code}
+      method: DELETE
+      request:
+        path_params:
+          code: "string — short code"
+      response:
+        "204":
+          description: "No content — deletion successful"
+        "404":
+          code: not_found
+          message: string
+      related_requirements: [FR-13, FR-11]
+
+  data_models:
+    - model: ShortURL
+      fields:
+        - name: id
+          type: UUID
+          constraints: "PRIMARY KEY, default gen_random_uuid()"
+        - name: short_code
+          type: VARCHAR(32)
+          constraints: "NOT NULL, UNIQUE, INDEX (supports NFR-08 uniqueness guarantee)"
+        - name: original_url
+          type: TEXT
+          constraints: "NOT NULL"
+        - name: status
+          type: "ENUM('active','expired','deleted')"
+          constraints: "NOT NULL, DEFAULT 'active'"
+        - name: created_at
+          type: "TIMESTAMP WITH TIME ZONE"
+          constraints: "NOT NULL, DEFAULT now()"
+        - name: expires_at
+          type: "TIMESTAMP WITH TIME ZONE"
+          constraints: "NULLABLE (NULL means no expiry per FR-06)"
+        - name: click_count
+          type: INTEGER
+          constraints: "NOT NULL, DEFAULT 0, CHECK (click_count >= 0)"
+        - name: last_accessed
+          type: "TIMESTAMP WITH TIME ZONE"
+          constraints: "NULLABLE — set on first successful redirect (FR-04)"
+
+    - model: AccessLog
+      fields:
+        - name: id
+          type: UUID
+          constraints: "PRIMARY KEY, default gen_random_uuid()"
+        - name: short_code
+          type: VARCHAR(32)
+          constraints: "NOT NULL, INDEX, FOREIGN KEY -> ShortURL.short_code ON DELETE CASCADE"
+        - name: accessed_at
+          type: "TIMESTAMP WITH TIME ZONE"
+          constraints: "NOT NULL, DEFAULT now()"
+        - name: referrer
+          type: TEXT
+          constraints: "NULLABLE — absent when Referer header not present (FR-05)"
+        - name: outcome
+          type: "ENUM('success','expired','not_found')"
+          constraints: "NOT NULL"
+
+    - model: ReferrerSummary
+      fields:
+        - name: id
+          type: UUID
+          constraints: "PRIMARY KEY, default gen_random_uuid()"
+        - name: short_code
+          type: VARCHAR(32)
+          constraints: "NOT NULL, FOREIGN KEY -> ShortURL.short_code ON DELETE CASCADE"
+        - name: referrer
+          type: TEXT
+          constraints: "NULLABLE"
+        - name: count
+          type: INTEGER
+          constraints: "NOT NULL, DEFAULT 1, UNIQUE(short_code, referrer)"
+
+    - model: AuditLog
+      fields:
+        - name: id
+          type: UUID
+          constraints: "PRIMARY KEY, default gen_random_uuid()"
+        - name: event_type
+          type: VARCHAR(64)
+          constraints: "NOT NULL — values: url_created, redirect, expiry_rejected, deleted, rate_limit_exceeded, unsafe_url_rejected, duplicate_rejected"
+        - name: short_code
+          type: VARCHAR(32)
+          constraints: "NULLABLE — not present for rate_limit events"
+        - name: client_identifier
+          type: VARCHAR(256)
+          constraints: "NOT NULL — API key or IP address"
+        - name: event_timestamp
+          type: "TIMESTAMP WITH TIME ZONE"
+          constraints: "NOT NULL, DEFAULT now()"
+        - name: outcome
+          type: TEXT
+          constraints: "NOT NULL — success or failure reason string"
+
+  risks_and_mitigations:
+    - risk: >
+        Short-code collision under high creation volume — random generation may
+        produce a code that already exists.
+      mitigation: >
+        ShortCodeGenerator MUST query the database after each generation attempt
+        and retry with a new random value on collision. Use a UNIQUE constraint on
+        ShortURL.short_code as the database-level guarantee (NFR-08). Log repeated
+        collision events to detect entropy exhaustion.
+
+    - risk: >
+        SSRF via submitted URLs resolving to internal network addresses at redirect
+        time rather than at creation time (DNS rebinding).
+      mitigation: >
+        URLValidator MUST resolve the submitted hostname at creation time and reject
+        any address in loopback, link-local, or RFC 1918 ranges. Document that
+        runtime DNS rebinding is out of scope but the creation-time check covers
+        the primary vector (FR-08).
+
+    - risk: >
+        Race condition on duplicate check — two concurrent requests with the same
+        URL and allow_duplicate=false may both pass the SELECT check before either
+        INSERT completes.
+      mitigation: >
+        Rely on the database UNIQUE constraint on original_url (when
+        allow_duplicate=false path is active) combined with an INSERT … ON CONFLICT
+        pattern or serialisable transaction isolation for the duplicate-check
+        + insert path (FR-09).
+
+    - risk: >
+        Redirect latency target (50 ms p99, NFR-01) cannot be met if every redirect
+        hits PostgreSQL directly.
+      mitigation: >
+        Design the ShortURL lookup query to use the indexed short_code column only.
+        Ensure the PostgreSQL connection pool (via asyncpg or psycopg3 async driver)
+        is sized appropriately. An optional read-through cache layer (e.g. Redis)
+        is noted as a future extensibility point but is out of scope for v1.
+
+    - risk: >
+        Audit log writes blocking the redirect hot path, violating NFR-01 latency.
+      mitigation: >
+        AuditLogger MUST write asynchronously (background task via FastAPI
+        BackgroundTasks) on the redirect path so the 301/302 response is returned
+        to the client before the audit write completes.
+
+    - risk: >
+        Rate limiter state lost on container restart, allowing burst abuse across
+        restarts.
+      mitigation: >
+        For v1 an in-process sliding-window counter is acceptable with the
+        documented trade-off. Production deployments SHOULD back the counter with
+        Redis for persistence and multi-replica correctness (NFR-03).
+
+    - risk: >
+        SafetyChecker external API unavailability blocking all URL creation.
+      mitigation: >
+        SafetyChecker MUST implement a configurable timeout and a fail-open/
+        fail-closed policy controlled by an environment variable. Default is
+        fail-closed (reject on timeout) with an audit log entry. Document the
+        trade-off (FR-10, NFR-05).
+
+  implementation_tasks:
+    - id: TASK-01
+      title: Project Scaffold and Configuration
+      description: >
+        Clone iangolo/full-stack-fastapi-template, remove unused modules (auth,
+        users, items), and establish the url_shortener application package with
+        the directory structure: api/routers, services, validators, models,
+        repositories, schemas, core (config, logging, errors).
+      inputs: "iangolo/full-stack-fastapi-template repository"
+      outputs: "Runnable FastAPI app skeleton with health-check endpoint, .env support, Docker Compose file"
+      related_requirements: [FR-11, NFR-04, NFR-07]
+      acceptance_criteria:
+        - "docker compose up starts the API container and PostgreSQL container without errors"
+        - "GET /health returns 200"
+        - "All secrets are injected via environment variables only — no hardcoded values"
+
+    - id: TASK-02
+      title: Database Models and Initial Alembic Migration
+      description: >
+        Define SQLAlchemy 2.x ORM models for ShortURL, AccessLog, ReferrerSummary,
+        and AuditLog. Create the Alembic initial migration script that creates all
+        tables, the status enum, all indexes, and foreign key constraints.
+      inputs: "Data model section of this plan, specs/url-shortener.yaml ER diagram"
+      outputs: "app/models/*.py, alembic/versions/0001_initial.py"
+      related_requirements: [FR-01, FR-03, FR-04, FR-05, FR-06, FR-09, FR-12,
+                              FR-13, NFR-06, NFR-08]
+      acceptance_criteria:
+        - "alembic upgrade head runs without errors against a clean PostgreSQL instance"
+        - "ShortURL.short_code column has a UNIQUE index"
+        - "AccessLog.short_code has a foreign key to ShortURL.short_code with ON DELETE CASCADE"
+        - "ReferrerSummary has a UNIQUE constraint on (short_code, referrer)"
+
+    - id: TASK-03
+      title: Pydantic Request and Response Schemas
+      description: >
+        Define Pydantic v2 models for: ShortenRequest (url, expires_at, allow_duplicate),
+        ShortenResponse, RedirectAnalyticsResponse, ReferrerItem, and ErrorResponse.
+        Apply field validators for URL max length and expires_at UTC enforcement.
+      inputs: "api_design section of this plan, FR-06, FR-08, FR-11"
+      outputs: "app/schemas/*.py"
+      related_requirements: [FR-06, FR-08, FR-11, NFR-04]
+      acceptance_criteria:
+        - "ShortenRequest rejects urls longer than 2048 characters at schema level"
+        - "ShortenRequest rejects expires_at values that are not valid ISO 8601 UTC strings"
+        - "ErrorResponse schema contains code and message fields on all non-2xx responses"
+
+    - id: TASK-04
+      title: Repository Layer
+      description: >
+        Implement async repository functions using SQLAlchemy async sessions for:
+        create_short_url, get_by_short_code, get_by_original_url,
+        increment_click_and_set_accessed, upsert_referrer_summary,
+        append_access_log, mark_deleted, get_analytics. All queries MUST use
+        parameterised statements.
+      inputs: "app/models/*.py, SQLAlchemy async session factory"
+      outputs: "app/repositories/*.py"
+      related_requirements: [FR-01, FR-03, FR-04, FR-05, FR-09, FR-12, FR-13,
+                              NFR-04, NFR-08]
+      acceptance_criteria:
+        - "get_by_short_code returns None for unknown codes"
+        - "increment_click_and_set_accessed updates click_count by exactly 1 and sets last_accessed"
+        - "create_short_url raises IntegrityError on short_code collision (exercising UNIQUE constraint)"
+        - "No raw string interpolation in any query"
+
+    - id: TASK-05
+      title: URL Validator
+      description: >
+        Implement URLValidator that checks: scheme is http or https, URL conforms
+        to RFC 3986 syntax, length does not exceed 2048 characters, and resolved
+        host is not in loopback/link-local/private IP ranges (SSRF prevention).
+        Raises a typed InvalidURLError on any failure.
+      inputs: "validation_rules section of specs/url-shortener.yaml"
+      outputs: "app/validators/url_validator.py"
+      related_requirements: [FR-08, NFR-04]
+      acceptance_criteria:
+        - "Raises InvalidURLError for URLs without http/https scheme"
+        - "Raises InvalidURLError for URLs exceeding 2048 characters"
+        - "Raises InvalidURLError for URLs resolving to 127.0.0.1, 10.x.x.x, 192.168.x.x, 169.254.x.x"
+        - "Accepts well-formed https URLs without raising"
+
+    - id: TASK-06
+      title: Safety Checker
+      description: >
+        Implement SafetyChecker that submits URLs to a configurable safe-browsing
+        provider (endpoint set via environment variable). Implements configurable
+        timeout and fail-open/fail-closed policy via SAFETY_FAIL_OPEN env var.
+        Returns SafetyResult(safe=bool). On unsafe result caller writes audit entry
+        containing SHA-256 hash of the URL.
+      inputs: "FR-10, NFR-05, environment variable configuration"
+      outputs: "app/validators/safety_checker.py"
+      related_requirements: [FR-10, NFR-05]
+      acceptance_criteria:
+        - "Returns SafetyResult(safe=False) when provider flags the URL"
+        - "Returns SafetyResult(safe=False) on timeout when SAFETY_FAIL_OPEN=false"
+        - "Returns SafetyResult(safe=True) on timeout when SAFETY_FAIL_OPEN=true"
+        - "Never logs or stores the raw URL — only its SHA-256 hash in audit entries"
+
+    - id: TASK-07
+      title: Short Code Generator
+      description: >
+        Implement ShortCodeGenerator that produces a cryptographically random
+        URL-safe string using secrets.token_urlsafe. Default length produces
+        at least 8 characters. Accepts a repository handle and retries on
+        collision up to a configurable MAX_RETRIES limit before raising
+        ShortCodeExhaustionError.
+      inputs: "FR-01, NFR-08"
+      outputs: "app/services/short_code_generator.py"
+      related_requirements: [FR-01, NFR-08]
+      acceptance_criteria:
+        - "Generated codes contain only A-Z, a-z, 0-9, hyphen, underscore characters"
+        - "Generated codes are at least 6 characters in length"
+        - "Raises ShortCodeExhaustionError after MAX_RETRIES consecutive collisions"
+
+    - id: TASK-08
+      title: Audit Logger
+      description: >
+        Implement AuditLogger as an async function that writes a structured JSON
+        log entry to the application logger (structlog or standard logging with
+        JSON formatter). Define log entry fields: event_type, short_code,
+        client_identifier, event_timestamp (UTC ISO 8601), outcome.
+      inputs: "NFR-06, NFR-05"
+      outputs: "app/core/audit_logger.py"
+      related_requirements: [NFR-05, NFR-06]
+      acceptance_criteria:
+        - "Every call produces a single JSON log line with all six required fields"
+        - "event_timestamp is always UTC"
+        - "AuditLogger does not raise on logging failure — it catches and silently drops errors to avoid blocking the request path"
+
+    - id: TASK-09
+      title: Rate Limit Middleware
+      description: >
+        Implement a FastAPI dependency (or Starlette middleware) that enforces
+        sliding-window rate limits per client identifier (X-Forwarded-For or
+        direct IP). Limits: POST /urls = 100 req/min, GET /{code} = 1000 req/min.
+        Returns 429 with Retry-After header on breach. Writes audit log entry
+        on every rate-limit event.
+      inputs: "NFR-03, AuditLogger"
+      outputs: "app/core/rate_limiter.py"
+      related_requirements: [NFR-03, NFR-06]
+      acceptance_criteria:
+        - "101st POST /urls request from same client within 60 seconds returns 429"
+        - "Response includes Retry-After header with a positive integer value"
+        - "Audit log entry with event_type=rate_limit_exceeded is written on every 429"
+
+    - id: TASK-10
+      title: URLShortenerService
+      description: >
+        Implement URLShortenerService with three public async methods:
+        (1) create(request, client_id) — runs validator, safety check, duplicate
+        check, code generation, persistence, audit log;
+        (2) resolve(code, referrer, client_id) — expiry check, click increment,
+        referrer upsert, access log append, audit log (async background);
+        (3) delete(code, client_id) — marks status=deleted, audit log.
+      inputs: "URLValidator, SafetyChecker, ShortCodeGenerator, Repository, AuditLogger"
+      outputs: "app/services/url_shortener_service.py"
+      related_requirements: [FR-01, FR-02, FR-03, FR-04, FR-05, FR-06, FR-07,
+                              FR-09, FR-13, NFR-06, NFR-08]
+      acceptance_criteria:
+        - "create raises DuplicateURLError (HTTP 409) when duplicate found and allow_duplicate=false"
+        - "create raises InvalidURLError (HTTP 422) on validation failure"
+        - "create raises UnsafeURLError (HTTP 422) on safety check failure"
+        - "resolve returns ExpiredURLError when expires_at is in the past"
+        - "resolve increments click_count by exactly 1 per call"
+        - "delete sets status=deleted; subsequent resolve raises NotFoundError"
+
+    - id: TASK-11
+      title: AnalyticsService
+      description: >
+        Implement AnalyticsService.get_analytics(code) that calls the repository
+        to fetch ShortURL fields and the aggregated ReferrerSummary rows, and
+        returns a typed AnalyticsResult.
+      inputs: "Repository layer, FR-12"
+      outputs: "app/services/analytics_service.py"
+      related_requirements: [FR-12]
+      acceptance_criteria:
+        - "Returns click_count, last_accessed, and referrers list for a valid code"
+        - "Raises NotFoundError for an unknown code"
+
+    - id: TASK-12
+      title: API Routers
+      description: >
+        Implement four FastAPI routers wiring HTTP endpoints to services:
+        POST /urls (creation), GET /{code} (redirect), GET /urls/{code}/analytics
+        (analytics), DELETE /urls/{code} (delete). Inject RateLimitMiddleware
+        as a dependency on creation and redirect routes. Map all service exceptions
+        to correct HTTP status codes via exception handlers. All responses use
+        application/json except the redirect (Location header only).
+      inputs: "URLShortenerService, AnalyticsService, RateLimitMiddleware, Pydantic schemas"
+      outputs: "app/api/routers/*.py, app/api/exception_handlers.py"
+      related_requirements: [FR-02, FR-07, FR-11, FR-12, FR-13, NFR-03]
+      acceptance_criteria:
+        - "POST /urls returns 201 with short_code and short_url on success"
+        - "GET /{code} returns 301 or 302 with Location header for active code"
+        - "GET /{code} returns 410 with structured error body for expired code"
+        - "GET /{code} returns 404 for deleted or unknown code"
+        - "All non-2xx responses include code and message fields"
+        - "DELETE /urls/{code} returns 204 on success"
+
+    - id: TASK-13
+      title: Global Error Handler and Structured Error Responses
+      description: >
+        Register FastAPI exception handlers for: InvalidURLError (422),
+        UnsafeURLError (422), DuplicateURLError (409), NotFoundError (404),
+        ExpiredURLError (410), RateLimitError (429), and unhandled exceptions (500).
+        All handlers return ErrorResponse schema.
+      inputs: "app/core/errors.py, Pydantic ErrorResponse schema"
+      outputs: "app/api/exception_handlers.py registered in app/main.py"
+      related_requirements: [FR-11]
+      acceptance_criteria:
+        - "Every mapped exception class produces the correct HTTP status code"
+        - "Response Content-Type is application/json for all error responses"
+        - "Unhandled exceptions return 500 without leaking stack traces"
+
+    - id: TASK-14
+      title: Docker and Compose Configuration
+      description: >
+        Write Dockerfile for the FastAPI application (multi-stage build: builder
+        installs dependencies, runtime image is slim). Write docker-compose.yml
+        with services: api (FastAPI) and db (PostgreSQL 16). Inject all secrets
+        and configuration via environment variables. Add a db-migrate service
+        or entrypoint step that runs alembic upgrade head before the API starts.
+      inputs: "pyproject.toml / requirements, alembic configuration"
+      outputs: "Dockerfile, docker-compose.yml, .env.example"
+      related_requirements: [NFR-04, NFR-07]
+      acceptance_criteria:
+        - "docker compose up --build starts api and db, runs migrations, and serves the health endpoint"
+        - "No secrets appear in the Dockerfile or docker-compose.yml — only env var references"
+        - "API container runs as a non-root user"
+
+  cross_cutting_concerns:
+    validation:
+      description: >
+        All input validation occurs at two layers: (1) Pydantic schema validation
+        at the FastAPI boundary for field types, lengths, and format constraints;
+        (2) URLValidator for semantic URL correctness and SSRF prevention. Failures
+        at either layer raise typed exceptions mapped to 422 responses. No
+        user-supplied value is interpolated into queries or log lines.
+      related_requirements: [FR-08, NFR-04]
+
+    security:
+      description: >
+        SSRF prevention via host-resolution check in URLValidator. Malicious URL
+        detection via SafetyChecker with configurable fail-closed default. All
+        database access via parameterised SQLAlchemy ORM queries. Secrets injected
+        only via environment variables. API container runs as non-root. Audit log
+        stores URL SHA-256 hash, never the raw URL, for rejected requests.
+      related_requirements: [FR-08, FR-10, NFR-04, NFR-05]
+
+    rate_limiting:
+      description: >
+        RateLimitMiddleware enforces 100 req/min on POST /urls and 1000 req/min
+        on GET /{code} per client identifier. Breaches return 429 with Retry-After.
+        Every breach is written to the audit log. v1 uses in-process sliding window;
+        production should use Redis-backed counter for multi-replica deployments.
+      related_requirements: [NFR-03, NFR-06]
+
+    observability_and_logging:
+      description: >
+        AuditLogger writes one structured JSON entry per business event to stdout
+        (captured by Docker logging driver). Application-level request logging
+        (method, path, status code, latency) is handled by a Starlette middleware.
+        Audit log fields: event_type, short_code, client_identifier,
+        event_timestamp (UTC), outcome. No PII or raw unsafe URLs are logged.
+      related_requirements: [NFR-05, NFR-06]

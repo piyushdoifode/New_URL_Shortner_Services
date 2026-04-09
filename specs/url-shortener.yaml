@@ -1,0 +1,484 @@
+specification:
+  overview: >
+    This document defines the formal requirements for a URL Shortener Service.
+    The service SHALL accept long URLs and produce unique short codes that redirect
+    to the original URLs. It SHALL provide analytics on link usage, support optional
+    URL expiration, enforce validation and security policies, and expose a RESTful
+    API with structured responses. All requirements use RFC 2119 normative language
+    (MUST, SHALL, SHOULD, MUST NOT, SHOULD NOT).
+
+  scope:
+    in_scope:
+      - Generating unique short codes for submitted long URLs
+      - HTTP redirection from short URL to original URL
+      - Click count tracking per short URL
+      - Last-accessed timestamp tracking per short URL
+      - HTTP Referer header capture per click where available
+      - Optional expiration date per short URL
+      - Rejection of expired short URLs from redirecting
+      - Validation of submitted URLs for syntactic correctness
+      - Rejection of duplicate URLs unless the caller explicitly permits duplicates
+      - Detection and rejection of malicious or unsafe URLs
+      - RESTful API with proper HTTP status codes and structured error responses
+      - Rate limiting on API endpoints to prevent abuse
+      - Audit logging of all create, access, and delete operations
+
+    out_of_scope:
+      - Custom short-code aliases chosen by end users
+      - User authentication and multi-tenant ownership of links
+      - A browser-based user interface
+      - Bulk URL import or batch creation
+      - Geolocation or device-type analytics
+      - Link preview or screenshot generation
+      - Email or webhook notification on expiry
+
+  functional_requirements:
+    - id: FR-01
+      description: >
+        The system MUST accept a valid absolute URL and return a unique short code
+        that is at least 6 alphanumeric characters long.
+      priority: high
+
+    - id: FR-02
+      description: >
+        The system MUST redirect any HTTP GET request to a valid, non-expired short
+        URL to the corresponding original URL using an HTTP 301 or 302 response.
+      priority: high
+
+    - id: FR-03
+      description: >
+        The system MUST increment a per-link click counter each time a valid
+        redirect is performed.
+      priority: high
+
+    - id: FR-04
+      description: >
+        The system MUST record the timestamp of the most recent successful redirect
+        for each short URL.
+      priority: high
+
+    - id: FR-05
+      description: >
+        The system SHOULD capture and store the value of the HTTP Referer request
+        header for each redirect when the header is present.
+      priority: medium
+
+    - id: FR-06
+      description: >
+        The system MUST support an optional expiration date-time on short URLs.
+        When an expiration date-time is provided it MUST be stored in UTC.
+      priority: high
+
+    - id: FR-07
+      description: >
+        The system MUST NOT redirect a request to a short URL whose expiration
+        date-time has passed. It MUST return an HTTP 410 Gone response instead.
+      priority: high
+
+    - id: FR-08
+      description: >
+        The system MUST validate that any submitted URL is syntactically correct
+        per RFC 3986 and uses an http or https scheme. Invalid URLs MUST be rejected
+        with an HTTP 422 response.
+      priority: high
+
+    - id: FR-09
+      description: >
+        The system MUST reject a submitted URL that is identical to an already-stored
+        original URL unless the request body includes the flag allow_duplicate: true,
+        in which case a new short code SHALL be issued.
+      priority: high
+
+    - id: FR-10
+      description: >
+        The system MUST evaluate submitted URLs against a threat-intelligence or
+        safe-browsing mechanism and MUST reject URLs identified as malicious, phishing,
+        or otherwise unsafe with an HTTP 422 response.
+      priority: high
+
+    - id: FR-11
+      description: >
+        The system MUST expose a RESTful API. All API responses MUST use
+        application/json content type and MUST include a structured error object
+        on non-2xx responses.
+      priority: high
+
+    - id: FR-12
+      description: >
+        The system MUST allow retrieval of analytics data (click count, last accessed,
+        referrers) for a given short code via a dedicated API endpoint.
+      priority: medium
+
+    - id: FR-13
+      description: >
+        The system MUST allow deletion of a short URL via a dedicated API endpoint,
+        after which the short code MUST return HTTP 404.
+      priority: medium
+
+  non_functional_requirements:
+    - id: NFR-01
+      description: >
+        Performance — The redirect endpoint (GET /{code}) MUST respond within
+        50 ms at the 99th percentile under a baseline load of 500 requests per
+        second. The URL creation endpoint MUST respond within 200 ms at the
+        95th percentile.
+
+    - id: NFR-02
+      description: >
+        Throughput — The system SHALL be designed to sustain at least 1 000
+        redirect requests per second without degradation of the latency targets
+        defined in NFR-01.
+
+    - id: NFR-03
+      description: >
+        Rate Limiting — The API MUST enforce per-client rate limits. URL creation
+        SHALL be limited to no more than 100 requests per minute per client
+        (identified by API key or IP address). The redirect endpoint SHALL be
+        limited to no more than 1 000 requests per minute per client. Clients
+        that exceed their limit MUST receive an HTTP 429 Too Many Requests
+        response containing a Retry-After header.
+
+    - id: NFR-04
+      description: >
+        Security — Injection Safety — The system MUST sanitize and validate all
+        input fields server-side. No user-supplied value SHALL be interpolated
+        into database queries, shell commands, or log lines without proper escaping
+        or parameterization.
+
+    - id: NFR-05
+      description: >
+        Security — Abuse Prevention — The system MUST implement URL safety
+        checking (FR-10) and MUST log every rejection with the offending URL
+        hash, client identifier, and timestamp to a tamper-evident audit log.
+
+    - id: NFR-06
+      description: >
+        Auditability and Logging — The system MUST produce a structured audit
+        log entry for every create, redirect, expiry-rejection, delete, and
+        rate-limit event. Each entry MUST include: event type, short code (if
+        applicable), client identifier, UTC timestamp, and outcome (success /
+        failure reason).
+
+    - id: NFR-07
+      description: >
+        Availability — The redirect path MUST have a target availability of
+        99.9 % measured over any rolling 30-day window.
+
+    - id: NFR-08
+      description: >
+        Short-Code Uniqueness — The system MUST guarantee that no two distinct
+        original URLs share the same short code at any point in time.
+
+  validation_rules:
+    - rule: >
+        A URL MUST begin with http:// or https:// and conform to RFC 3986
+        syntax; otherwise it MUST be rejected with HTTP 422.
+    - rule: >
+        A URL that resolves to a loopback address (127.0.0.0/8, ::1), a
+        link-local address (169.254.0.0/16, fe80::/10), or a private network
+        range (RFC 1918 / RFC 4193) MUST be rejected with HTTP 422 to prevent
+        SSRF attacks.
+    - rule: >
+        URL length MUST NOT exceed 2 048 characters; longer inputs MUST be
+        rejected with HTTP 422.
+    - rule: >
+        If allow_duplicate is absent or false and the submitted original URL
+        already exists in the system, the request MUST be rejected with HTTP 409
+        Conflict and the existing short code MUST be returned in the error body.
+    - rule: >
+        The expires_at field, when provided, MUST be an ISO 8601 date-time
+        string in UTC. A value in the past at the time of creation MUST be
+        rejected with HTTP 422.
+    - rule: >
+        Short codes MUST consist solely of URL-safe characters (A-Z, a-z, 0-9,
+        hyphen, underscore) and MUST be between 6 and 32 characters in length.
+
+  acceptance_criteria:
+    - id: AC-01
+      criteria: >
+        Given a valid https URL, when POST /urls is called, then the response
+        MUST be HTTP 201 with a body containing the generated short_code and
+        short_url. (Traces to FR-01, FR-11)
+
+    - id: AC-02
+      criteria: >
+        Given a valid short code that is not expired, when GET /{code} is
+        called, then the response MUST be HTTP 301 or 302 with a Location
+        header set to the original URL. (Traces to FR-02)
+
+    - id: AC-03
+      criteria: >
+        After each successful redirect, the click_count for the short code MUST
+        increase by exactly 1 and last_accessed MUST be updated to the current
+        UTC time. (Traces to FR-03, FR-04)
+
+    - id: AC-04
+      criteria: >
+        Given a short code with an expires_at value that is in the past, when
+        GET /{code} is called, then the response MUST be HTTP 410 Gone with a
+        structured error body. (Traces to FR-07)
+
+    - id: AC-05
+      criteria: >
+        Given a syntactically invalid URL (e.g. missing scheme), when POST /urls
+        is called, then the response MUST be HTTP 422 with a structured error
+        body identifying the validation failure. (Traces to FR-08)
+
+    - id: AC-06
+      criteria: >
+        Given an original URL already in the system and allow_duplicate absent
+        or false, when POST /urls is called again with the same URL, then the
+        response MUST be HTTP 409 Conflict containing the existing short_code.
+        (Traces to FR-09)
+
+    - id: AC-07
+      criteria: >
+        Given a URL identified as malicious by the safety-checking mechanism,
+        when POST /urls is called, then the response MUST be HTTP 422 with an
+        error code of unsafe_url. (Traces to FR-10)
+
+    - id: AC-08
+      criteria: >
+        Given a client that has exceeded the creation rate limit, when POST /urls
+        is called, then the response MUST be HTTP 429 with a Retry-After header.
+        (Traces to NFR-03)
+
+    - id: AC-09
+      criteria: >
+        Given a valid short code, when GET /urls/{code}/analytics is called,
+        then the response MUST be HTTP 200 with click_count, last_accessed, and
+        referrers array. (Traces to FR-12)
+
+    - id: AC-10
+      criteria: >
+        Given a valid short code, when DELETE /urls/{code} is called, then the
+        response MUST be HTTP 204, and subsequent GET /{code} requests MUST
+        return HTTP 404. (Traces to FR-13)
+
+  gherkin_scenarios:
+    - feature: URL Creation — Happy Path
+      scenarios:
+        - name: Successfully shorten a valid URL
+          given: a valid URL "https://www.example.com/some/very/long/path?query=value" is provided in the request body
+          when: the client sends POST /urls with body { "url": "https://www.example.com/some/very/long/path?query=value" }
+          then: >
+            the response status is 201 Created, the body contains a short_code
+            of at least 6 alphanumeric characters, and the body contains a
+            short_url formed by prepending the service base URL to the short_code
+          traceability: [FR-01, FR-11]
+
+    - feature: URL Redirection — Happy Path
+      scenarios:
+        - name: Redirect to original URL via valid short code
+          given: a short code "abc123" exists in the system mapping to "https://www.example.com/page"
+          when: a client sends GET /abc123
+          then: >
+            the response status is 301 or 302 and the Location header is
+            "https://www.example.com/page"; click_count is incremented by 1
+            and last_accessed is updated to the current UTC timestamp
+          traceability: [FR-02, FR-03, FR-04]
+
+    - feature: URL Expiry
+      scenarios:
+        - name: Reject redirect for expired short URL
+          given: a short code "exp001" exists with expires_at set to a UTC timestamp 24 hours in the past
+          when: a client sends GET /exp001
+          then: >
+            the response status is 410 Gone and the response body contains a
+            structured JSON error with code "url_expired"; no redirect occurs
+            and click_count is NOT incremented
+          traceability: [FR-07]
+
+    - feature: URL Validation
+      scenarios:
+        - name: Reject syntactically invalid URL
+          given: the client submits a URL string "not-a-valid-url" that lacks a valid scheme
+          when: the client sends POST /urls with body { "url": "not-a-valid-url" }
+          then: >
+            the response status is 422 Unprocessable Entity and the response
+            body contains a structured JSON error with code "invalid_url" and
+            a human-readable message describing the validation failure
+          traceability: [FR-08]
+
+    - feature: Duplicate URL Handling
+      scenarios:
+        - name: Reject duplicate URL when allow_duplicate is false
+          given: the URL "https://www.example.com/page" is already stored with short code "abc123"
+          when: a client sends POST /urls with body { "url": "https://www.example.com/page" } and allow_duplicate absent
+          then: >
+            the response status is 409 Conflict and the response body contains
+            a structured JSON error with code "duplicate_url" and the field
+            existing_short_code set to "abc123"
+          traceability: [FR-09]
+
+        - name: Allow duplicate URL when allow_duplicate is true
+          given: the URL "https://www.example.com/page" is already stored with short code "abc123"
+          when: a client sends POST /urls with body { "url": "https://www.example.com/page", "allow_duplicate": true }
+          then: >
+            the response status is 201 Created and the body contains a new
+            short_code that is different from "abc123"
+          traceability: [FR-09]
+
+    - feature: Malicious URL Rejection
+      scenarios:
+        - name: Reject URL identified as malicious
+          given: the URL "https://malware.example.com/payload" is flagged as unsafe by the safety-checking mechanism
+          when: a client sends POST /urls with body { "url": "https://malware.example.com/payload" }
+          then: >
+            the response status is 422 Unprocessable Entity and the response
+            body contains a structured JSON error with code "unsafe_url";
+            an audit log entry MUST be recorded with the client identifier
+            and a hash of the rejected URL
+          traceability: [FR-10, NFR-05]
+
+  api_contract:
+    openapi: "3.1.0"
+    info:
+      title: URL Shortener Service API
+      version: "1.0.0"
+
+    endpoints:
+      - method: POST
+        path: /urls
+        summary: Shorten a URL
+        request_body:
+          content_type: application/json
+          schema:
+            required: [url]
+            properties:
+              url:
+                type: string
+                description: The original absolute URL to shorten (MUST be http or https, max 2048 chars)
+              expires_at:
+                type: string
+                format: date-time
+                description: Optional UTC expiration date-time in ISO 8601 format
+              allow_duplicate:
+                type: boolean
+                default: false
+                description: When true, a new short code is issued even if the URL already exists
+        responses:
+          "201":
+            description: Short URL created successfully
+            schema:
+              properties:
+                short_code: { type: string }
+                short_url: { type: string }
+                original_url: { type: string }
+                expires_at: { type: string, nullable: true }
+                created_at: { type: string, format: date-time }
+          "409":
+            description: Duplicate URL — short code already exists for this URL
+            schema:
+              properties:
+                code: { type: string, enum: [duplicate_url] }
+                message: { type: string }
+                existing_short_code: { type: string }
+          "422":
+            description: Validation failure (invalid URL format or unsafe URL)
+            schema:
+              properties:
+                code: { type: string, enum: [invalid_url, unsafe_url, invalid_expiry] }
+                message: { type: string }
+          "429":
+            description: Rate limit exceeded
+            headers:
+              Retry-After: { schema: { type: integer }, description: Seconds until the rate limit resets }
+            schema:
+              properties:
+                code: { type: string, enum: [rate_limit_exceeded] }
+                message: { type: string }
+
+      - method: GET
+        path: /{code}
+        summary: Redirect to original URL
+        path_parameters:
+          - name: code
+            required: true
+            schema: { type: string }
+        responses:
+          "301":
+            description: Permanent redirect to original URL
+            headers:
+              Location: { schema: { type: string }, description: Original URL }
+          "302":
+            description: Temporary redirect to original URL
+            headers:
+              Location: { schema: { type: string }, description: Original URL }
+          "404":
+            description: Short code not found
+            schema:
+              properties:
+                code: { type: string, enum: [not_found] }
+                message: { type: string }
+          "410":
+            description: Short URL has expired
+            schema:
+              properties:
+                code: { type: string, enum: [url_expired] }
+                message: { type: string }
+                expired_at: { type: string, format: date-time }
+
+      - method: GET
+        path: /urls/{code}/analytics
+        summary: Retrieve analytics for a short URL
+        path_parameters:
+          - name: code
+            required: true
+            schema: { type: string }
+        responses:
+          "200":
+            description: Analytics data returned successfully
+            schema:
+              properties:
+                short_code: { type: string }
+                original_url: { type: string }
+                click_count: { type: integer }
+                last_accessed: { type: string, format: date-time, nullable: true }
+                referrers:
+                  type: array
+                  items:
+                    properties:
+                      referrer: { type: string }
+                      count: { type: integer }
+                created_at: { type: string, format: date-time }
+                expires_at: { type: string, format: date-time, nullable: true }
+          "404":
+            description: Short code not found
+            schema:
+              properties:
+                code: { type: string, enum: [not_found] }
+                message: { type: string }
+
+      - method: DELETE
+        path: /urls/{code}
+        summary: Delete a short URL
+        path_parameters:
+          - name: code
+            required: true
+            schema: { type: string }
+        responses:
+          "204":
+            description: Short URL deleted successfully; no content returned
+          "404":
+            description: Short code not found
+            schema:
+              properties:
+                code: { type: string, enum: [not_found] }
+                message: { type: string }
+
+  traceability_matrix:
+    - scenario: "Successfully shorten a valid URL"
+      maps_to: [FR-01, FR-11]
+    - scenario: "Redirect to original URL via valid short code"
+      maps_to: [FR-02, FR-03, FR-04]
+    - scenario: "Reject redirect for expired short URL"
+      maps_to: [FR-07]
+    - scenario: "Reject syntactically invalid URL"
+      maps_to: [FR-08]
+    - scenario: "Reject duplicate URL when allow_duplicate is false"
+      maps_to: [FR-09]
+    - scenario: "Allow duplicate URL when allow_duplicate is true"
+      maps_to: [FR-09]
+    - scenario: "Reject URL identified as malicious"
+      maps_to: [FR-10, NFR-05]

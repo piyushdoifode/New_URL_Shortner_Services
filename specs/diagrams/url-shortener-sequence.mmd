@@ -1,0 +1,52 @@
+sequenceDiagram
+%% Sequence Diagram - URL Shortener Service
+%% Flow: POST /urls with all validation, security, and error paths
+%% Requirements: FR-01, FR-08, FR-09, FR-10, FR-11, NFR-03, NFR-05
+    autonumber
+
+    participant C  as Client
+    participant GW as API Gateway
+    participant SV as Service
+    participant VS as Validator
+    participant DB as Database
+    participant AL as Audit Log
+
+    C->>GW: POST /urls with url, expires_at, allow_duplicate
+    GW->>GW: Check per-client rate limit (NFR-03)
+
+    alt Rate limit exceeded
+        GW-->>C: 429 Too Many Requests with Retry-After header
+        GW->>AL: LOG rate_limit_exceeded
+    else Within rate limit
+        GW->>SV: Forward request
+
+        SV->>VS: Validate URL syntax - RFC 3986, http/https, max 2048 chars (FR-08)
+
+        alt Syntax invalid
+            VS-->>SV: FAIL - invalid_url
+            SV-->>C: 422 Unprocessable Entity - code invalid_url
+            SV->>AL: LOG validation_failure
+        else Syntax valid
+            VS->>VS: Evaluate URL against threat intelligence (FR-10)
+
+            alt URL identified as malicious
+                VS-->>SV: FAIL - unsafe_url
+                SV-->>C: 422 Unprocessable Entity - code unsafe_url
+                SV->>AL: LOG unsafe_url_rejected with url_hash
+            else URL passes safety check
+                SV->>DB: Query - does original_url already exist? (FR-09)
+
+                alt Duplicate found and allow_duplicate is false
+                    DB-->>SV: EXISTS - returns existing_short_code
+                    SV-->>C: 409 Conflict - code duplicate_url with existing_short_code
+                    SV->>AL: LOG duplicate_rejected
+                else No duplicate or allow_duplicate is true
+                    SV->>SV: Generate unique short code >= 6 chars (FR-01)
+                    SV->>DB: INSERT ShortURL record
+                    DB-->>SV: OK - record persisted
+                    SV->>AL: LOG url_created
+                    SV-->>C: 201 Created with short_code and short_url
+                end
+            end
+        end
+    end

@@ -1,0 +1,44 @@
+name: system-architect
+version: 1.0.0
+role: senior_architect
+task: |
+  Generate a detailed implementation plan based on the provided specification.
+
+  You MUST:
+  - Propose a modular component breakdown
+  - Define API boundaries and interfaces
+  - Specify data models with fields and relationships
+  - Map components to responsibilities
+  - Highlight scalability and extensibility considerations
+
+  You MUST align every architectural decision to a requirement ID.
+input_variables:
+  - specification
+  - tech_stack
+output_schema:
+  architecture:
+    overview: string
+    components:
+      - name: string
+        responsibility: string
+        related_requirements: [string]
+    api_design:
+      - endpoint: string
+        method: string
+        request: object
+        response: object
+        related_requirements: [string]
+    data_models:
+      - model: string
+        fields:
+          - name: string
+            type: string
+            constraints: string
+    risks_and_mitigations:
+      - risk: string
+        mitigation: string
+tags:
+  - architecture
+  - system-design
+  - fastapi
+  - spec-driven-development

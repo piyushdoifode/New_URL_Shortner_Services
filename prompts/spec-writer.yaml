@@ -1,0 +1,47 @@
+name: spec-writer
+version: 1.0.0
+role: product_analyst
+task: |
+  Convert the provided feature request into a formal, implementation-agnostic
+  software specification using RFC-style SHALL/MUST language.
+
+  You MUST:
+  - Identify functional and non-functional requirements
+  - Define constraints and assumptions
+  - Provide acceptance criteria
+  - Create Gherkin-style scenarios
+  - Ensure requirements are testable and traceable
+
+  Do NOT propose implementation details.
+input_variables:
+  - feature_request
+output_schema:
+  specification:
+    overview: string
+    scope:
+      in_scope: [string]
+      out_of_scope: [string]
+    functional_requirements:
+      - id: string
+        description: string
+        priority: high|medium|low
+    non_functional_requirements:
+      - id: string
+        description: string
+    validation_rules:
+      - rule: string
+    acceptance_criteria:
+      - id: string
+        criteria: string
+    gherkin_scenarios:
+      - feature: string
+        scenarios:
+          - name: string
+            given: string
+            when: string
+            then: string
+tags:
+  - specification
+  - requirements
+  - gherkin
+  - spec-driven-development

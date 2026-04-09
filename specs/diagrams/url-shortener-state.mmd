@@ -1,0 +1,31 @@
+%% State Diagram - URL Lifecycle
+%% States: Created, Active, Expired, Deleted
+%% Requirements: FR-02, FR-06, FR-07, FR-13, NFR-06
+
+stateDiagram-v2
+
+    [*] --> Created : POST /urls accepted
+
+    Created --> Active : Short code generated and persisted
+
+    state Active {
+        [*] --> Serving
+        Serving --> Serving : GET /code - 301/302 redirect issued, click_count incremented
+    }
+
+    Active --> Expired  : expires_at timestamp reached
+    Active --> Deleted  : DELETE /urls/code - HTTP 204
+
+    state Expired {
+        [*] --> Blocking
+        Blocking --> Blocking : GET /code - HTTP 410 Gone, click_count not incremented
+    }
+
+    Expired --> Deleted : DELETE /urls/code - HTTP 204
+
+    state Deleted {
+        [*] --> Gone
+        Gone --> Gone : Any request to code - HTTP 404 Not Found
+    }
+
+    Deleted --> [*] : Terminal state
